@@ -1,0 +1,9 @@
+numpy
+sounddevice
+soundfile
+lameenc
+openai-whisper
+openwakeword
+onnxruntime
+edge-tts
+pygame
