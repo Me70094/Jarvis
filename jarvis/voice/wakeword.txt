@@ -1,0 +1,249 @@
+
+import asyncio
+import subprocess
+import time
+from pathlib import Path
+import webbrowser
+import numpy as np
+import sounddevice as sd
+import subprocess
+import sys
+
+API_SCRIPT = BASE_DIR / "dashboard_api.py"
+
+dashboard_process = subprocess.Popen(
+    [sys.executable, str(API_SCRIPT)],
+    cwd=str(BASE_DIR)
+)
+
+# =====================================
+# EINSTELLUNGEN
+# =====================================
+
+BASE_DIR = Path(__file__).resolve().parent
+BAT_FILE = BASE_DIR.parent / "start.bat"
+
+MODEL_NAME = "hey_jarvis"
+THRESHOLD = 0.5
+
+SAMPLE_RATE = 16000
+FRAME_SIZE = 1280  # 80 ms
+
+
+# =====================================
+# WAKE WORD DETECTOR
+# =====================================
+
+class WakeWordDetector:
+
+    def __init__(
+        self,
+        model=MODEL_NAME,
+        threshold=THRESHOLD,
+        cooldown_seconds=2.0
+    ):
+        import openwakeword
+        from openwakeword.model import Model
+
+        print("Lade Wake-Word-Modell...")
+
+        # Modell herunterladen, falls noch nicht vorhanden
+        try:
+            openwakeword.utils.download_models(
+                model_names=[f"{model}_v0.1"]
+            )
+        except TypeError:
+            openwakeword.utils.download_models()
+
+        # Passenden ONNX-Modellpfad suchen
+        model_paths = openwakeword.get_pretrained_model_paths("onnx")
+
+        matches = [
+            path for path in model_paths
+            if model in Path(path).name.lower()
+        ]
+
+        if not matches:
+            raise RuntimeError(
+                "Hey-Jarvis-Model not found."
+            )
+
+        self.model = Model(
+            wakeword_models=[matches[0]],
+            inference_framework="onnx"
+        )
+
+        self.threshold = threshold
+        self.cooldown = cooldown_seconds
+        self.last_trigger = 0.0
+
+        print("Wake-Word-Model ready!")
+
+    def process(self, frame):
+
+        scores = self.model.predict(frame)
+
+        score = max(scores.values()) if scores else 0.0
+
+        if (
+            score >= self.threshold
+            and time.monotonic() - self.last_trigger > self.cooldown
+        ):
+            self.last_trigger = time.monotonic()
+            self.model.reset()
+            return score
+
+        return None
+
+    def reset(self):
+        self.model.reset()
+
+# =====================================
+# FESTE BEGRÜSSUNG
+# =====================================
+
+def speak_greeting():
+
+    import edge_tts
+    import pygame
+
+    greeting_file = BASE_DIR / "greeting.mp3"
+
+    async def create_audio():
+        communicate = edge_tts.Communicate(
+            "Hello Sir.",
+            "en-US-ChristopherNeural"
+        )
+        await communicate.save(str(greeting_file))
+
+    asyncio.run(create_audio())
+
+    if not pygame.mixer.get_init():
+        pygame.mixer.init()
+
+    pygame.mixer.music.load(str(greeting_file))
+    pygame.mixer.music.play()
+
+    # Warten, bis die Begrüßung vollständig abgespielt wurde
+    while pygame.mixer.music.get_busy():
+        time.sleep(0.05)
+
+    pygame.mixer.music.unload()
+
+    greeting_file.unlink(missing_ok=True)
+
+
+# =====================================
+# BAT DATEI STARTEN
+# =====================================
+
+def start_jarvis():
+
+    if not BAT_FILE.exists():
+        print(f"Fehler: {BAT_FILE} nicht gefunden!")
+        return
+
+    print("\nStarte Jarvis-System...")
+
+    # Wartet, bis die komplette BAT-Datei beendet ist
+    result = subprocess.run(
+        ["cmd.exe", "/c", "start.bat"],
+        cwd=str(BAT_FILE.parent),
+        check=False
+    )
+
+    print(f"\nJarvis-System beendet. Exit-Code: {result.returncode}")
+
+
+# =====================================
+# AUF WAKE WORD HÖREN
+# =====================================
+
+def listen(detector):
+
+    print("\nWarte auf 'Hey Jarvis'...")
+
+    # Mikrofon wird nach Erkennung automatisch freigegeben
+    with sd.InputStream(
+        samplerate=SAMPLE_RATE,
+        channels=1,
+        dtype="int16",
+        blocksize=FRAME_SIZE
+    ) as stream:
+
+        while True:
+
+            audio, overflowed = stream.read(FRAME_SIZE)
+
+            frame = np.asarray(audio).flatten()
+
+            score = detector.process(frame)
+
+            if score is not None:
+                print(f"\nHey Jarvis erkannt! Score: {score:.2f}")
+                return
+
+
+# =====================================
+# HAUPTPROGRAMM
+# =====================================
+
+def main():
+    print("Starting Dashboard API...")
+
+    API_SCRIPT = BASE_DIR / "dashboard_api.py"
+
+    dashboard_process = subprocess.Popen(
+        [sys.executable, str(API_SCRIPT)],
+        cwd=str(BASE_DIR)
+    )
+
+    print("Dashboard API running in background.")
+
+    detector = WakeWordDetector()
+
+    try:
+        while True:
+            listen(detector)
+
+            print("Hey Jarvis detected!")
+
+            speak_greeting()
+
+            start_jarvis()
+
+            detector.reset()
+
+            print("\nWaiting again for Hey Jarvis...")
+
+    except KeyboardInterrupt:
+        print("Wake-Word-System beendet.")
+
+    finally:
+        dashboard_process.terminate()
+
+
+if __name__ == "__main__":
+    main()
+    detector = WakeWordDetector()
+
+    try:
+        while True:
+            listen(detector)
+
+            print("Hey Jarvis erkannt!")
+
+            speak_greeting()
+
+            start_jarvis()
+
+            detector.reset()
+
+            print("\nWarte wieder auf Hey Jarvis...")
+
+    except KeyboardInterrupt:
+        print("Wake-Word-System beendet.")
+
+
+if __name__ == "__main__":
+    main()
